@@ -32,21 +32,45 @@ Database file: `data/warehouse/civicpulse.duckdb`.
 ## Tables
 
 - **Raw table:** `raw_requests` — privacy-safe source records retained for traceability.
+- **Staging table:** `stg_requests` — normalized, in-scope records prepared for analytical processing.
 - **Rejects table:** `rejected_requests` — records set aside for data-quality or deduplication reasons.
+- **Exclusions table:** `excluded_requests` — out-of-scope records retained for audit and row accounting.
 - **Run log table:** `run_log` — file-level pipeline execution history and row counts.
 - **Fact table:** `fact_requests` — accepted service requests for analysis.
 - **Dimension tables:** `dim_site`, `dim_category`, and `dim_calendar` — descriptive site, category, and date information.
+- **Targets table:** `site_sla_targets` — intended site/priority SLA targets; pending receipt and review of the client targets file.
 - **Daily table:** `daily_site_category` — daily requests raised, requests closed, and end-of-day open requests by site and category.
+- **Dashboard view:** `v_dashboard_summary` — summary measures for the dashboard.
 
-The warehouse also contains the supporting staging table `stg_requests`, the `excluded_requests` audit table, the `site_sla_targets` table, and the `v_dashboard_summary` view.
+The table definitions below describe the proposed logical design. Primary keys and relationships are documented as design keys; they do not imply that database constraints have already been created or tested.
 
 ## 4. DuckDB tables and columns
 
 ### 4.1 `raw_requests`
 
-Source-shaped records retained for traceability in DuckDB, with personal fields `RESIDENT` and `MOBILE` removed before persistence. The table contains `source_file`, `source_row_number`, and the remaining original source columns (for example `REQ_NO`, `RAISED_ON`, `COMPLETED_ON`, `CATEGORY`, `SITE`, `STATUS`, `SOURCE`, `FLAT`, and `PRIORITY`). Source values are preserved as strings. The exact source-column list follows the supplied CSV headers.
+**Grain:** one row per source CSV record.
+
+Source-shaped records are retained for traceability in DuckDB. Personal fields `RESIDENT` and `MOBILE` are removed before persistence. Based on the supplied November 2025 CSV header, the proposed columns are:
+
+| Column | Type / meaning |
+|---|---|
+| `source_file` | VARCHAR; source filename |
+| `source_row_number` | BIGINT; row position within the source file |
+| `REQ_NO` | VARCHAR; original request reference |
+| `RAISED_ON` | VARCHAR; original raised date/time text |
+| `COMPLETED_ON` | VARCHAR; original completion date/time text |
+| `CATEGORY` | VARCHAR; original category text |
+| `SITE` | VARCHAR; original site text |
+| `STATUS` | VARCHAR; original status text |
+| `SOURCE` | VARCHAR; original source channel text |
+| `FLAT` | VARCHAR; original flat/tower reference |
+| `PRIORITY` | VARCHAR; original reported priority |
+
+All source values are preserved as strings. If later monthly files contain additional non-personal source columns, document and approve those columns before adding them to this table. Do not persist `RESIDENT` or `MOBILE`.
 
 ### 4.2 `stg_requests`
+
+**Grain:** one normalized, in-scope service-request record that passes the documented row checks and is eligible for the accepted dataset.
 
 Accepted, in-scope service request records after normalization and basic validation.
 
@@ -72,11 +96,15 @@ Accepted, in-scope service request records after normalization and basic validat
 
 ### 4.3 `rejected_requests`
 
-Rows set aside for data-quality or deduplication reasons. Columns follow the normalized staging structure, with `reason_code` and `reason_detail` populated.
+**Grain:** one source record set aside by a data-quality or deduplication check.
+
+Rows set aside for data-quality or deduplication reasons. The table uses the same normalized record columns as `stg_requests`, including `request_id`, `raised_at`, `completed_at`, `category`, `site_id`, `status`, `source_channel`, `flat_reference`, `priority_reported`, `source_file`, `source_row_number`, `reason_code`, `reason_detail`, `is_in_scope`, `request_date`, `completion_date`, `completion_hours`, `priority`, and `priority_mapping_status`. Values that cannot be parsed or identified may be NULL where appropriate. `reason_code` and `reason_detail` are populated for each rejected row.
 
 ### 4.4 `excluded_requests`
 
-Records identified as not part of service-request measures but retained for audit/accounting.
+**Grain:** one source record classified as out of scope.
+
+Records identified as not part of service-request measures but retained for audit/accounting. For consistent traceability, use the same normalized record columns listed for `rejected_requests`; populate `reason_code` and `reason_detail` with the applicable exclusion reason. Preserve source filename and source row number.
 
 | Reason code | Meaning |
 |---|---|
@@ -84,6 +112,8 @@ Records identified as not part of service-request measures but retained for audi
 | `EXCLUDED_NON_SERVICE_CATEGORY` | Amenity booking or visitor pass; excluded from every service measure. |
 
 ### 4.5 `run_log`
+
+**Grain:** one source-file processing event within one pipeline run. The logical identifier is the combination of `run_id` and `source_file`.
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -101,6 +131,8 @@ Row accounting is checked before warehouse persistence: `rows_read = rows_loaded
 
 ### 4.6 `dim_site`
 
+**Grain:** one row per distinct normalized site value, including `UNALLOCATED` when present. **Proposed primary key:** `site_key`.
+
 | Column | Type | Meaning |
 |---|---|---|
 | `site_key` | BIGINT | Generated warehouse key |
@@ -108,12 +140,16 @@ Row accounting is checked before warehouse persistence: `rows_read = rows_loaded
 
 ### 4.7 `dim_category`
 
+**Grain:** one row per distinct normalized category. **Proposed primary key:** `category_key`.
+
 | Column | Type | Meaning |
 |---|---|---|
 | `category_key` | BIGINT | Generated warehouse key |
 | `category` | VARCHAR | Normalized category label |
 
 ### 4.8 `dim_calendar`
+
+**Grain:** one row per calendar date. **Proposed primary key:** `calendar_date`.
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -125,6 +161,8 @@ Row accounting is checked before warehouse persistence: `rows_read = rows_loaded
 | `day_of_week` | INTEGER | Day of week |
 
 ### 4.9 `site_sla_targets`
+
+**Grain:** one row per approved site and priority target combination. **Proposed logical key:** (`site_id`, `priority`); confirm whether effective dates or multiple contract versions are required when the client targets file is reviewed.
 
 The target table is created with the following intended canonical fields. It remains empty until the actual client targets file is inspected and mapped.
 
@@ -143,7 +181,9 @@ These are proposed canonical warehouse fields, not verified source-workbook head
 
 ### 4.10 `fact_requests`
 
-One accepted service request per canonical request ID, joined to site and category dimensions.
+**Grain:** one accepted service request per canonical request ID. **Proposed primary key:** `request_id`.
+
+One accepted service request per canonical request ID, joined to site and category dimensions. **Proposed logical foreign keys:** `site_key` references `dim_site.site_key`; `category_key` references `dim_category.category_key`.
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -166,6 +206,8 @@ One accepted service request per canonical request ID, joined to site and catego
 
 ### 4.11 `daily_site_category`
 
+**Grain:** one row per (`calendar_date`, `site_id`, `category`) combination. **Proposed logical key:** (`calendar_date`, `site_id`, `category`).
+
 | Column | Type | Meaning |
 |---|---|---|
 | `calendar_date` | DATE | Snapshot date |
@@ -177,7 +219,30 @@ One accepted service request per canonical request ID, joined to site and catego
 
 ### 4.12 `v_dashboard_summary`
 
+**Grain:** a dashboard-level summary result; the view may return one summary row depending on its SQL definition. A view does not need a primary key unless its output is later designed at a grouped grain.
+
 Dashboard view containing `total_requests`, `completed_requests`, `open_requests`, and `unallocated_requests`.
+
+### 4.13 Logical keys and relationships summary
+
+The following keys are proposed for documentation and design clarity. Confirm them against the actual implementation when the database is created. They are not a claim that constraints currently exist.
+
+| Object | Proposed key / relationship |
+|---|---|
+| `raw_requests` | (`source_file`, `source_row_number`) identifies a source-row occurrence |
+| `stg_requests` | No separate warehouse key is currently specified; source file and row number provide lineage |
+| `rejected_requests` | (`source_file`, `source_row_number`) identifies the rejected source-row occurrence |
+| `excluded_requests` | (`source_file`, `source_row_number`) identifies the excluded source-row occurrence |
+| `run_log` | (`run_id`, `source_file`) identifies a file-processing event |
+| `dim_site` | `site_key` primary key; `site_id` is the business label |
+| `dim_category` | `category_key` primary key; `category` is the business label |
+| `dim_calendar` | `calendar_date` primary key |
+| `site_sla_targets` | (`site_id`, `priority`) proposed logical key, subject to review of target-file versioning |
+| `fact_requests` | `request_id` primary key; `site_key` and `category_key` reference their dimensions |
+| `daily_site_category` | (`calendar_date`, `site_id`, `category`) proposed composite key |
+| `v_dashboard_summary` | View; no primary key specified |
+
+`raw_requests`, `stg_requests`, `rejected_requests`, and `excluded_requests` retain source-row lineage through `source_file` and `source_row_number`. The fact table uses the canonical request identifier after duplicate handling. The daily aggregate is grouped by date, site, and category.
 
 ## 5. Row-check reason codes
 
@@ -233,7 +298,21 @@ Resident names and mobile numbers are not stored in DuckDB. The general dashboar
 
 The pipeline rebuilds analytical data tables from all source CSVs in `data/raw/`, so rerunning the same input set does not append duplicate fact rows. `run_log` retains a file-level history of each execution. Replacing or correcting a monthly source file and rebuilding recalculates the warehouse from the current raw-file set.
 
-## 10. Approval
+## 10. Documentation scope and items to confirm
+
+This document is the Phase 1 design reference. It describes the intended tables, columns, row meanings, and logical relationships; it is not a requirement to build the full pipeline or dashboard during the documentation/setup week.
+
+Before implementation, confirm the following against the complete client inputs and approved business rules:
+
+- Whether all monthly CSV files use the same source headers as the November 2025 file. The `raw_requests` column list above is based on the supplied November 2025 header.
+- Whether any additional non-personal source columns should be retained.
+- Whether the client targets file requires effective dates, contract versions, or additional target fields.
+- Whether the proposed keys and relationships match the final implementation.
+- Whether the dashboard view is one overall summary row or a grouped summary; its exact SQL definition determines its output grain.
+
+No additional tables are recommended at this stage. Keep the current table list unless a confirmed business requirement or source file demonstrates a need for another structure. Do not add unapproved priority mappings, SLA rules, working-hours rules, or penalty calculations.
+
+## 11. Approval
 
 | Reviewer | Status | Date | Notes |
 |---|---|---|---|
