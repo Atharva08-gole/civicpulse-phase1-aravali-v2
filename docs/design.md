@@ -246,16 +246,40 @@ The following keys are proposed for documentation and design clarity. Confirm th
 
 ## 5. Row-check reason codes
 
-| Reason code | One-line meaning |
-|---|---|
-| `MISSING_REQUEST_ID` | `REQ_NO` is blank, so the row cannot be identified as a request. |
-| `INVALID_RAISED_DATETIME` | `RAISED_ON` is blank or cannot be parsed using supported source date formats. |
-| `COMPLETION_BEFORE_RAISED` | `COMPLETED_ON` is earlier than `RAISED_ON`; the record is set aside for review. |
-| `DUPLICATE_REQUEST_CHANNEL` | A repeated `REQ_NO` is set aside because app/phone copies represent one request under the BRD. |
-| `EXCLUDED_TEST_RECORD` | TEST records are not service requests and are excluded from measures. |
-| `EXCLUDED_NON_SERVICE_CATEGORY` | Amenity bookings and visitor passes are excluded from every service measure. |
+This section documents all row-validation and exclusion reason codes identified in the current design and repository validation code.
 
-A blank site is retained as `UNALLOCATED`, not rejected. Blank completion time is valid for requests that remain open.
+Each reason code identifies why a record is rejected, excluded, or retained for review.
+
+| Reason code | Description | Trigger condition | Disposition |
+|---|---|---|---|
+| `MISSING_REQUEST_ID` | Request identifier is missing. | The source field `REQ_NO` is blank. | REJECTED |
+| `INVALID_RAISED_DATETIME` | Raised date/time is missing or invalid. | `RAISED_ON` is blank or cannot be parsed using supported source date formats. | REJECTED |
+| `COMPLETION_BEFORE_RAISED` | Completion timestamp occurs before the raised timestamp. | `COMPLETED_ON` is earlier than `RAISED_ON`. | REVIEW |
+| `DUPLICATE_REQUEST_CHANNEL` | A duplicate request record is identified across request channels. | A repeated `REQ_NO` represents app/phone copies of the same request under the documented business rule. | REJECTED |
+| `EXCLUDED_TEST_RECORD` | Test records are not genuine service requests. | `CATEGORY` is marked as `TEST`. | EXCLUDED |
+| `EXCLUDED_NON_SERVICE_CATEGORY` | Non-service categories are outside the service-request reporting scope. | Category represents an amenity booking or visitor pass. | EXCLUDED |
+| `SCHEMA_ERROR` | General schema validation failure without identifiable failing row indices. | Pandera schema validation fails but the validation exception does not provide identifiable failing row indices. | REJECTED |
+| `SCHEMA_VALIDATION_FAILED` | One or more records fail the defined schema validation. | Pandera identifies row indices associated with schema validation failures. | REJECTED |
+
+### 5.1 Reason-code handling rules
+
+1. Every reason code must have a unique identifier.
+2. Every rejected or excluded record must retain its applicable reason code and reason detail.
+3. Records classified as `REJECTED` must not enter the accepted analytical fact dataset.
+4. Records classified as `EXCLUDED` must not contribute to service-request measures.
+5. Records classified as `REVIEW` require review before their final analytical treatment is approved.
+6. Source filename and source row number should be retained wherever available for traceability.
+7. Multiple validation failures on the same record must follow an approved reason-code precedence rule.
+
+### 5.2 Additional data-quality handling
+
+- A blank site is retained as `UNALLOCATED`, not rejected.
+- A blank completion timestamp is valid for requests that remain open.
+- The treatment of records with completion timestamps earlier than raised timestamps requires business confirmation.
+- Duplicate handling must identify which source copy is retained as the canonical request.
+- Schema validation reason codes originate from the current Pandera validation implementation in `src/checks.py`.
+
+**Pending clarification:** Confirm duplicate selection rules, review handling for invalid timestamp sequences, and whether multiple reason codes may be assigned to a single source record.
 
 ## 6. Current input inventory and reconciliation
 
