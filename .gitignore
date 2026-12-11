@@ -6,3 +6,5 @@ venv/
 data/warehouse/*.duckdb
 data/warehouse/*.wal
 data/warehouse/*.parquet
+data/raw/*.csv
+data/raw/**/*.csv
