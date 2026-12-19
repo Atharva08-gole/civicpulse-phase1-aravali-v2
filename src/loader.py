@@ -1,3 +1,4 @@
+
 """Data loading utilities for CivicPulse Phase 1."""
 
 from pathlib import Path
@@ -6,17 +7,31 @@ import pandas as pd
 from src.config import RAW_DATA_DIR
 
 
-def load_raw_requests(raw_dir: Path = RAW_DATA_DIR) -> pd.DataFrame:
-    """Load CSV files from raw_dir, or return a sample DataFrame if none are present."""
-    csv_files = sorted(raw_dir.glob("*.csv")) if raw_dir.exists() else []
-    if not csv_files:
-        return pd.DataFrame(
-            [
-                {"request_id": "REQ-001", "site_id": "SITE-A", "priority": "High", "status": "Open"},
-                {"request_id": "REQ-002", "site_id": "SITE-B", "priority": "Medium", "status": "In Progress"},
-                {"request_id": "REQ-003", "site_id": "SITE-A", "priority": "Low", "status": "Closed"},
-            ]
+def load_raw_requests(
+    file_path: Path = RAW_DATA_DIR / "AEFS_requests_2025_11.csv"
+) -> pd.DataFrame:
+    """Load one selected monthly CSV file."""
+
+    file_path = Path(file_path)
+
+    if not file_path.exists():
+        raise FileNotFoundError(
+            f"Monthly data file not found: {file_path}"
         )
 
-    frames = [pd.read_csv(path) for path in csv_files]
-    return pd.concat(frames, ignore_index=True)
+    df = pd.read_csv(file_path, sep="\t")
+
+    df = df.rename(columns={
+        "REQ_NO": "request_id",
+        "SITE": "site_id",
+        "PRIORITY": "priority",
+        "STATUS": "status"
+})
+
+    if df.empty:
+        raise ValueError("The selected monthly CSV file is empty.")
+
+    print(f"File loaded: {file_path.name}")
+    print(f"Rows read: {len(df)}")
+
+    return df
