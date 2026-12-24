@@ -1,0 +1,4 @@
+-- CivicPulse Phase 1
+-- Business measures are centrally defined in src/measures.py.
+-- Dashboard and report should import measures from that module.
+-- No business calculations should be duplicated in this SQL file.
